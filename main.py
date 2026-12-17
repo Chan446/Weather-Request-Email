@@ -10,6 +10,7 @@ import textwrap
 import time
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
+from email.utils import getaddresses
 
 import requests
 
@@ -48,26 +49,55 @@ def required(name):
 
 
 def describe(error):
-    """Short error text. Request URLs hold API keys, so they are never logged."""
+    """Return useful API error details without printing request URLs or secrets."""
     response = getattr(error, "response", None)
     if response is not None:
-        return f"HTTP {response.status_code}"
-    return type(error).__name__
+        detail = (response.text or "").strip().replace("\\n", " ")
+        if len(detail) > 500:
+            detail = detail[:500] + "..."
+        return f"HTTP {response.status_code}" + (f": {detail}" if detail else "")
+    return f"{type(error).__name__}: {error}"
 
 
-def get_json(url, params, attempts=3):
+def get_json(url, params=None, attempts=3, headers=None):
+    """GET JSON with conservative retries; respect Retry-After for HTTP 429."""
     for i in range(attempts):
         try:
-            r = requests.get(url, params=params, timeout=20)
-            r.raise_for_status()
-            return r.json()
+            response = requests.get(
+                url,
+                params=params,
+                headers=headers,
+                timeout=30,
+            )
+
+            if response.status_code == 429:
+                if i == attempts - 1:
+                    response.raise_for_status()
+
+                retry_after = response.headers.get("Retry-After", "")
+                try:
+                    wait_seconds = min(max(int(retry_after), 1), 60)
+                except (TypeError, ValueError):
+                    wait_seconds = min(5 * (i + 1), 30)
+
+                log(f"Rate limit HTTP 429. Waiting {wait_seconds} seconds before retry.")
+                time.sleep(wait_seconds)
+                continue
+
+            response.raise_for_status()
+            return response.json()
+
         except requests.RequestException as error:
             status = getattr(error.response, "status_code", None)
-            permanent = status is not None and status < 500 and status != 429
+            # Do not retry permanent client errors such as 400/401/403/404.
+            permanent = status is not None and 400 <= status < 500 and status != 429
             if permanent or i == attempts - 1:
                 raise
+
             log(f"Network problem, retrying: {describe(error)}")
-            time.sleep(3 * (i + 1))
+            time.sleep(min(3 * (i + 1), 15))
+
+    raise RuntimeError("Request failed after all retry attempts.")
 
 
 # ---------------- WEATHER ----------------
@@ -121,21 +151,34 @@ def top_items(rows, source_of, link_key):
 
 
 def international_news():
-    """GNews (https://gnews.io)."""
-    data = get_json("https://gnews.io/api/v4/top-headlines", {
-        "category": "world", "lang": "en", "max": 10,
-        "apikey": required("GNEWS_API_KEY")})
-    return top_items(data.get("articles", []),
-                     lambda a: (a.get("source") or {}).get("name"), "url")
+    """GNews top world headlines."""
+    api_key = required("GNEWS_API_KEY")
+    # GNews supports X-Api-Key authentication; this avoids putting the key in the URL.
+    data = get_json(
+        "https://gnews.io/api/v4/top-headlines",
+        params={"category": "world", "lang": "en", "max": 5},
+        headers={"X-Api-Key": api_key},
+    )
+    return top_items(
+        data.get("articles", []),
+        lambda a: (a.get("source") or {}).get("name"),
+        "url",
+    )
 
 
 def indian_news():
-    """NewsData.io (https://newsdata.io)."""
-    data = get_json("https://newsdata.io/api/1/latest", {
-        "country": "in", "language": "en", "category": "top",
-        "apikey": required("NEWSDATA_API_KEY")})
-    return top_items(data.get("results", []),
-                     lambda a: a.get("source_name") or a.get("source_id"), "link")
+    """NewsData.io latest Indian headlines."""
+    api_key = required("NEWSDATA_API_KEY")
+    # Do not send category='top': it is not a NewsData category.
+    data = get_json(
+        "https://newsdata.io/api/1/latest",
+        params={"country": "in", "language": "en", "apikey": api_key},
+    )
+    return top_items(
+        data.get("results", []),
+        lambda a: a.get("source_name") or a.get("source_id"),
+        "link",
+    )
 
 
 # ---------------- EMAIL ----------------
@@ -204,35 +247,83 @@ def build_email():
     return subject, "\n".join(text), "".join(page)
 
 
-def send_email(subject, text, page, attempts=3):
+def get_recipient_addresses():
+    """Validate RECEIVER_EMAIL before connecting to Gmail."""
+    raw = (os.getenv("RECEIVER_EMAIL") or "").strip()
+    if not raw:
+        raise SystemExit(
+            "Missing RECEIVER_EMAIL. Set the GitHub Actions secret to a real email address."
+        )
+
+    parsed = getaddresses([raw])
+    addresses = [address.strip() for _, address in parsed if address.strip()]
+
+    # Reject descriptions such as 'The recipient email' and malformed addresses.
+    email_pattern = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+$")
+    if not addresses or any(not email_pattern.fullmatch(address) for address in addresses):
+        raise SystemExit(
+            "Invalid RECEIVER_EMAIL. Set it to an actual address, for example name@gmail.com "
+            "(not a description such as 'The recipient email')."
+        )
+
+    return addresses
+
+
+def send_email(subject, text, page, recipients, attempts=3):
     sender = required("GMAIL_ADDRESS")
     password = required("GMAIL_APP_PASSWORD").replace(" ", "")
+
     msg = EmailMessage()
-    msg["Subject"], msg["From"], msg["To"] = subject, sender, required("RECEIVER_EMAIL")
+    msg["Subject"] = subject
+    msg["From"] = sender
+    msg["To"] = ", ".join(recipients)
     msg.set_content(text)
     msg.add_alternative(page, subtype="html")
 
     for i in range(attempts):
         try:
-            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30,
-                                  context=ssl.create_default_context()) as smtp:
+            with smtplib.SMTP_SSL(
+                "smtp.gmail.com",
+                465,
+                timeout=30,
+                context=ssl.create_default_context(),
+            ) as smtp:
                 smtp.login(sender, password)
-                smtp.send_message(msg)
-            log("Email sent")
+                smtp.send_message(msg, from_addr=sender, to_addrs=recipients)
+
+            log("Email sent successfully.")
             return
+
         except smtplib.SMTPAuthenticationError:
-            raise SystemExit("Gmail login failed. Check the address and app password.")
+            raise SystemExit(
+                "Gmail login failed. Check GMAIL_ADDRESS and the 16-character "
+                "Google App Password stored in GMAIL_APP_PASSWORD."
+            )
+
+        except smtplib.SMTPRecipientsRefused:
+            raise SystemExit(
+                "Gmail rejected the recipient. Check the RECEIVER_EMAIL GitHub secret."
+            )
+
         except (smtplib.SMTPServerDisconnected, smtplib.SMTPConnectError, OSError) as error:
             if i == attempts - 1:
-                raise
-            log(f"Mail connection problem, retrying: {type(error).__name__}")
-            time.sleep(10 * (i + 1))
+                raise SystemExit(
+                    f"Gmail connection failed after {attempts} attempts: {type(error).__name__}"
+                )
+            wait_seconds = 10 * (i + 1)
+            log(f"Mail connection problem, retrying in {wait_seconds}s: {type(error).__name__}")
+            time.sleep(wait_seconds)
 
 
 def main():
-    for name in ("GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "RECEIVER_EMAIL"):
-        required(name)                      # stop early if mail settings are missing
-    send_email(*build_email())
+    # Validate email configuration before spending API requests.
+    for name in ("GMAIL_ADDRESS", "GMAIL_APP_PASSWORD"):
+        required(name)
+    recipients = get_recipient_addresses()
+
+    report = build_email()
+    send_email(*report, recipients=recipients)
+    return 0
 
 
 if __name__ == "__main__":
