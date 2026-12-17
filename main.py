@@ -13,6 +13,20 @@ from email.message import EmailMessage
 
 import requests
 
+def load_env(path=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")):
+    """Read NAME=value lines from .env. Variables already set take priority."""
+    if not os.path.exists(path):
+        return                              # e.g. on GitHub Actions
+    with open(path, encoding="utf-8-sig") as file:
+        for line in file:
+            name, separator, value = line.strip().partition("=")
+            value = value.strip().strip("\"'")
+            if separator and value and not name.startswith("#"):
+                os.environ.setdefault(name.strip(), value)
+
+
+load_env()
+
 # ---------------- CONFIGURATION (environment variables) ----------------
 PLACE_NAME = os.getenv("PLACE_NAME") or "Nagercoil"
 LATITUDE = float(os.getenv("LATITUDE") or 8.1833)
