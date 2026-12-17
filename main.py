@@ -260,7 +260,7 @@ def get_recipient_addresses():
     addresses = [address.strip() for _, address in parsed if address.strip()]
 
     # Reject descriptions such as 'The recipient email' and malformed addresses.
-    email_pattern = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+$") # type: ignore
+    email_pattern = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
     if not addresses or any(not email_pattern.fullmatch(address) for address in addresses):
         raise SystemExit(
             "Invalid RECEIVER_EMAIL. Set it to an actual address, for example name@gmail.com "
