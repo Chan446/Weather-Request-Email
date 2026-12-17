@@ -228,9 +228,12 @@ def send_email(subject, text, page, attempts=3):
 
     for i in range(attempts):
         try:
-            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30,
-                                  context=ssl.create_default_context()) as smtp:
-                smtp.login(sender, password)
+            with smtplib.SMTP_SSL("smtp.gmail.com", 587, timeout=30) as smtp:
+                smtp.ehlo()
+                smtp.startls(context=ssl.create_default_context())
+                smtp.ehlo()
+                
+                smtp.login(sender, password) 
                 smtp.send_message(msg)
             log("Email sent")
             return
