@@ -16,7 +16,7 @@ from email.utils import getaddresses
 import requests
 
 # ---------------- CONFIGURATION (environment variables) ----------------
-PLACE_NAME = os.getenv("PLACE_NAME") or "Nagercoil"
+PLACE_NAME = os.getenv("PLACE_NAME") or "Coimbatore"
 LATITUDE = float(os.getenv("LATITUDE") or 8.1833)
 LONGITUDE = float(os.getenv("LONGITUDE") or 77.4119)
 TZ_NAME = "Asia/Kolkata"
