@@ -13,20 +13,6 @@ from email.message import EmailMessage
 
 import requests
 
-def load_env(path=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")):
-    """Read NAME=value lines from .env. Variables already set take priority."""
-    if not os.path.exists(path):
-        return                              # e.g. on GitHub Actions
-    with open(path, encoding="utf-8-sig") as file:
-        for line in file:
-            name, separator, value = line.strip().partition("=")
-            value = value.strip().strip("\"'")
-            if separator and value and not name.startswith("#"):
-                os.environ.setdefault(name.strip(), value)
-
-
-load_env()
-
 # ---------------- CONFIGURATION (environment variables) ----------------
 PLACE_NAME = os.getenv("PLACE_NAME") or "Nagercoil"
 LATITUDE = float(os.getenv("LATITUDE") or 8.1833)
@@ -228,12 +214,9 @@ def send_email(subject, text, page, attempts=3):
 
     for i in range(attempts):
         try:
-            with smtplib.SMTP_SSL("smtp.gmail.com", 587, timeout=30) as smtp:
-                smtp.ehlo()
-                smtp.startls(context=ssl.create_default_context())
-                smtp.ehlo()
-                
-                smtp.login(sender, password) 
+            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30,
+                                  context=ssl.create_default_context()) as smtp:
+                smtp.login(sender, password)
                 smtp.send_message(msg)
             log("Email sent")
             return
